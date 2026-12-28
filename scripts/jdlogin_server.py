@@ -81,6 +81,7 @@ def load_config():
 CFG = load_config()
 ISLOGIN_DIR = os.environ.get('JDLOGIN_ISLOGIN_DIR') or CFG.get('islogin_dir') or DEFAULT_ISLOGIN_DIR
 AUTH_TOKEN = hmac.new(CFG['secret'].encode(), ('jdlogin-web-v1:' + CFG['password']).encode(), hashlib.sha256).hexdigest()
+AUTH_DISABLED = bool(CFG.get('disable_password')) or os.environ.get('JDLOGIN_DISABLE_PASSWORD') == '1'
 
 # ---------------------------------------------------------------- rate limits
 RATE_LOCK = threading.Lock()
@@ -364,11 +365,12 @@ def save_success(t, res):
     tp = os.path.join(ACCOUNTS_DIR, safe_pin + '.txt')
     atomic_write_text(tp, ck, 0o600)
     saved.append(tp)
-    lp = os.path.join(ROOT, 'latest_cookie.json')
-    atomic_write_json(lp, meta, 0o600)
+    if not AUTH_DISABLED:
+        lp = os.path.join(ROOT, 'latest_cookie.json')
+        atomic_write_json(lp, meta, 0o600)
 
-    # Link to existing islogin checker cookie.json (never touches Qinglong JD_COOKIE)
-    if os.path.isdir(ISLOGIN_DIR):
+    # Link to existing islogin checker cookie.json (never touches Qinglong JD_COOKIE; skipped in public no-auth mode)
+    if (not AUTH_DISABLED) and os.path.isdir(ISLOGIN_DIR):
         try:
             cf = os.path.join(ISLOGIN_DIR, 'cookie.json')
             if os.path.exists(cf):
@@ -661,22 +663,25 @@ hr{border:none;border-top:1px solid var(--line);margin:16px 0}
         <button class="btn-dark" onclick="copyId('rCk')">复制完整 Cookie</button>
       </div>
 
-      <hr>
-      <h2>同步到青龙环境变量（默认不自动改动）</h2>
-      <div class="sub" id="qlEnvInfo">正在读取青龙当前 JD_COOKIE 信息…</div>
-      <div class="row">
-        <button class="btn-green" id="qlAppendBtn" onclick="applyQl('append')">追加/更新到 JD_COOKIE（保留其他账号）</button>
+      <div id="qlSyncSection">
+        <hr>
+        <h2>同步到青龙环境变量（默认不自动改动）</h2>
+        <div class="sub" id="qlEnvInfo">正在读取青龙当前 JD_COOKIE 信息…</div>
+        <div class="row">
+          <button class="btn-green" id="qlAppendBtn" onclick="applyQl('append')">追加/更新到 JD_COOKIE（保留其他账号）</button>
+        </div>
+        <div style="margin-top:14px" class="muted">如果你希望只用当前账号替换整个 JD_COOKIE（会影响其他账号农场任务）：</div>
+        <label class="chk"><input type="checkbox" id="overwriteChk"> 我已知晓风险，确认覆盖青龙现有其他账号的 JD_COOKIE</label>
+        <button class="btn-light" id="qlReplaceBtn" onclick="applyQl('replace')">覆盖整个 JD_COOKIE</button>
+        <div class="alert alert-err" id="qlErr"></div>
+        <div class="alert alert-ok" id="qlOk"></div>
       </div>
-      <div style="margin-top:14px" class="muted">如果你希望只用当前账号替换整个 JD_COOKIE（会影响其他账号农场任务）：</div>
-      <label class="chk"><input type="checkbox" id="overwriteChk"> 我已知晓风险，确认覆盖青龙现有其他账号的 JD_COOKIE</label>
-      <button class="btn-light" id="qlReplaceBtn" onclick="applyQl('replace')">覆盖整个 JD_COOKIE</button>
-      <div class="alert alert-err" id="qlErr"></div>
-      <div class="alert alert-ok" id="qlOk"></div>
     </div>
   </div>
 </div>
 <script>
 var BASE = (location.pathname.indexOf('/jdlogin') === 0) ? '/jdlogin/' : '/';
+var AUTH_DISABLED = __AUTH_DISABLED__;
 var TOKEN = localStorage.getItem('jdlogin_token') || '';
 var TASK_ID = '';
 var STATE = '';
@@ -886,8 +891,8 @@ function renderResult(r){
   var ilTxt = il.ok ? ('islogin=1 有效 ✅') : ('islogin 检测返回: ' + JSON.stringify(il).slice(0, 120));
   document.getElementById('resBanner').textContent = '登录成功！账号 ' + (r.pt_pin || '') + ' · ' + ilTxt;
   var days = r.expire_days !== null && r.expire_days !== undefined ? (' · 预计有效期约 ' + r.expire_days + ' 天') : '';
-  document.getElementById('resMeta').textContent = '已自动保存到服务器 accounts/ 目录并联动更新 islogin 定时检查（cookie.json）' + days;
-  loadQlInfo();
+  document.getElementById('resMeta').textContent = (AUTH_DISABLED ? 'Cookie 已生成（服务器 accounts/ 已留存备份），请复制上方「完整 Cookie」自行保存使用' : '已自动保存到服务器 accounts/ 目录并联动更新 islogin 定时检查（cookie.json）') + days;
+  if(!AUTH_DISABLED){ loadQlInfo(); }
 }
 
 function loadQlInfo(){
@@ -937,7 +942,11 @@ function copyId(id){
 }
 
 // Restore session on load
-if(TOKEN){
+if(AUTH_DISABLED){
+  show('authCard', false); show('app', true);
+  var qlSec = document.getElementById('qlSyncSection');
+  if(qlSec){ qlSec.style.display = 'none'; }
+} else if(TOKEN){
   api('api/ping_auth', {}).then(function(d){
     if(d && d.ok){ show('authCard', false); show('app', true); }
   }).catch(function(){});
@@ -996,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode('utf-8') or '{}')
 
     def _authed(self, body=None):
+        if AUTH_DISABLED:
+            return True
         tok = self.headers.get('X-Auth-Token') or ((body or {}).get('token') if isinstance(body, dict) else '') or ''
         return hmac.compare_digest(str(tok), AUTH_TOKEN)
 
@@ -1015,7 +1026,8 @@ class Handler(BaseHTTPRequestHandler):
             path = path.rstrip('/')
 
         if self.command == 'GET' and path in ('/', '/index.html'):
-            self._send(200, INDEX_HTML.encode('utf-8'), 'text/html; charset=utf-8')
+            html = INDEX_HTML.replace('__AUTH_DISABLED__', 'true' if AUTH_DISABLED else 'false')
+            self._send(200, html.encode('utf-8'), 'text/html; charset=utf-8')
             return
         if path == '/api/ping':
             self._json({'ok': True})
@@ -1029,6 +1041,9 @@ class Handler(BaseHTTPRequestHandler):
 
         ip = self._client_ip()
         if path == '/api/auth':
+            if AUTH_DISABLED:
+                self._json({'ok': True, 'token': AUTH_TOKEN, 'auth_disabled': True})
+                return
             if not hit_rate(('auth', ip), 15, 300):
                 self._json({'ok': False, 'msg': '尝试次数过多，请 5 分钟后再试'}, 429)
                 return
@@ -1056,8 +1071,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'ok': True})
             return
 
+        if AUTH_DISABLED and path in ('/api/ql_env_info', '/api/apply_ql_env'):
+            self._json({'ok': False, 'msg': '免密公网模式已关闭青龙环境变量读写接口。请使用「复制完整 Cookie」手动添加到青龙环境变量（带密码模式仍可使用一键合并同步）。'}, 403)
+            return
+
         if path == '/api/start':
-            if not hit_rate(('start', ip), 15, 600):
+            s_limit = 30 if AUTH_DISABLED else 15
+            if not hit_rate(('start', ip), s_limit, 600):
                 self._json({'ok': False, 'msg': '操作过于频繁，请稍后再试'}, 429)
                 return
             phone = re.sub(r'\D', '', str(body.get('phone') or ''))
@@ -1203,8 +1223,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/send_code':
-            if not hit_rate(('sendcode', ip), 10, 3600):
-                self._json({'ok': False, 'msg': '发送请求过于频繁，请稍后再试'}, 429)
+            sc_limit = 20 if AUTH_DISABLED else 10
+            if not hit_rate(('sendcode', ip), sc_limit, 3600):
+                self._json({'ok': False, 'msg': '发送请求过于频繁，请 1 小时后再试'}, 429)
                 return
             with t['lock']:
                 if t['state'] not in ('verified', 'code_sent') or not t.get('vt'):
@@ -1218,6 +1239,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not ok_s:
                     self._json({'ok': False, 'msg': why, 'wait': wait_s, 'task': task_public(t)})
                     return
+                if AUTH_DISABLED:
+                    try:
+                        g_limit = int(CFG.get('global_send_per_hour') or 0)
+                    except Exception:
+                        g_limit = 0
+                    if g_limit > 0 and not hit_rate('sms_global_noauth', g_limit, 3600):
+                        self._json({'ok': False, 'msg': '全站短信发送已达小时上限（%d 条/小时），请稍后再试' % g_limit, 'task': task_public(t)})
+                        return
                 add_log(t, '正在向手机号发送短信验证码…')
                 try:
                     d = t['client'].send_login_code(t['phone'], t.get('country_code') or '86')

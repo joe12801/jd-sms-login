@@ -90,6 +90,26 @@ JDLOGIN_MOCK=1 python3 scripts/jdlogin_server.py --port 18992
 
 Mock 模式下：手动点选坐标 `x > 50` 即视为通过，任意 4~8 位数字短信码返回模拟 `pt_key`；**不会写任何 Cookie 文件、不会更新 `islogin`、也不能写入真实青龙环境变量**。
 
+### 2.1 可选：公开给访客免密使用（绑定独立域名）
+
+如果你希望**公开这个登录页，让访客登录他们自己的京东号并复制各自的 `pt_key`**：
+
+在服务器 `<安装目录>/config.json` 里设置：
+
+```json
+{
+  "disable_password": true,
+  "global_send_per_hour": 0
+}
+```
+
+然后执行 `sh <安装目录>/watchdog.sh` 或重启 `jdlogin_server.py` 生效。免密模式下：
+
+- 打开网页直接进入登录界面，无任何密码门槛；访问者完成图形验证后自己点击发送短信并登录，复制完整 Cookie 带走。
+- 为防止陌生人改动你的服务器：**自动禁用**一键读写青龙 `JD_COOKIE` 接口（返回 403，页面隐藏同步区块），也不覆盖你本地 islogin 监控的 `cookie.json` 和 `latest_cookie.json`（访客记录只按 `pt_pin` 存到 `accounts/`）。
+- 仍保留单手机号 60s 冷却 + 1h ≤3 次的防短信轰炸限制，以及单 IP 每小时发码限频；`global_send_per_hour > 0` 可额外开启全站小时总量限制。
+- 用域名反代时，Nginx 把 `/` 反代到 `http://127.0.0.1:5700/jdlogin/`（或直接反代到容器内 `18992` 端口）即可，前端会自动适配根路径；建议用 `certbot` 申请 HTTPS 证书。
+
 ### 3. 纯 Python 客户端（自己编排脚本）
 
 依赖：Python 3.10+、`curl_cffi`、`numpy`、`Pillow`；Node.js + 开源 `jdCrypto.js`。

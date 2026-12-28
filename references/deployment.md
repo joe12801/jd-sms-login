@@ -81,8 +81,16 @@ pm2 restart qinglong
   - 注意青龙单管理员 JWT 特性：新的登录可能使旧 JWT 失效，服务已做 401 自动重登，不会因此中断；外部自建工具调青龙 API 遇到 401 也应自行刷新 JWT，别高频猛刷登录接口。
   - 多行合并：青龙允许一条 `JD_COOKIE` 里存多行 `pt_key=...;pt_pin=...;`（或用 `&` 分隔的农场格式按原行保留）。合并逻辑按行解析 `pt_pin`，同 pin 行替换、新 pin 追加，其他账号原样保留。`mode='replace'` 若检测到已有其他 `pt_pin` 且 `confirm_overwrite != True`，服务端直接返回 `need_confirm` 拒绝执行。
 - **MOCK 模式零副作用**：`JDLOGIN_MOCK=1` 仅用于本地网页/接口联调，登录成功不会写 `accounts/`、`latest_cookie.json` 或 `islogin` 目录，也不会发 `islogin` 请求，`/api/apply_ql_env` 会被服务端直接拒绝。
+- **免密公开模式（`disable_password: true`）**：适用于「公开给访客登录各自账号、自取 `pt_key`」的场景。
+  - 网页直接打开即进入登录主界面（不显示密码卡片），所有图形验证与登录 API 均免 `X-Auth-Token` 可用。
+  - **保护宿主资产**：免密模式下服务端强制拒绝 `/api/ql_env_info` 和 `/api/apply_ql_env`（返回 403），页面同步青龙区块自动隐藏；访客登录成功后只把记录保存在服务端 `accounts/<pin>.json/.txt`（0600），**不覆盖 `latest_cookie.json`、不改 islogin 监控目录的 `cookie.json`/`state.json`**，也不碰青龙 `JD_COOKIE`。
+  - 防滥用：保留单手机号 60s 冷却 + 1h 最多 3 次；按访客 IP 限制 `/api/start` 30 次/10 分钟、`/api/send_code` 20 次/小时。若配置了 `global_send_per_hour > 0` 还会附加全站小时总条数上限（默认 `0` = 不限全站总量）。
+  - 反代到域名根路径时（例如 `location / { proxy_pass http://127.0.0.1:5700/jdlogin/; ... }`），前端会自动识别 `BASE='/'`；建议 Nginx 再配一层 `location ~ ^/api/(ql_env_info|apply_ql_env)$ { return 403; }` 并在代理中覆盖 `X-Forwarded-For $remote_addr` 防止伪造来源 IP。
+  - 想恢复密码保护：把 `config.json` 的 `disable_password` 改回 `false`（或去掉 `JDLOGIN_DISABLE_PASSWORD=1` 环境变量），重启服务即可，原密码仍保留。
 - **`config.json` 完整可选键**（参考根目录 `config.example.json`）：
   - `password`：网页访问密码（首次启动缺省自动生成 `token_urlsafe(9)` 并写回）。
+  - `disable_password`：设为 `true` 开启免密公开模式（默认 `false`）；等价环境变量 `JDLOGIN_DISABLE_PASSWORD=1`。
+  - `global_send_per_hour`：免密模式下可选的全站短信小时总上限，`0` 表示不按全站总量限制（仍受单号与单 IP 限制）。
   - `secret`：HMAC 签名密钥（自动生成 64 位 hex）。
   - `ql_admin_pass`：可选，用于同步 `JD_COOKIE`。
   - `ql_pass_source_file`：可选，从指定脚本提取 `QL_ADMIN_PASS` 的路径。

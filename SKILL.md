@@ -34,6 +34,7 @@ stone eid_token → wxapplogin v2/login(init) → JCAP fp / check / verify（tp=
 - **绝不擅自发真实短信**：`sendlogincode` 会真实扣费/触发运营商短信并消耗风控额度。**任何自动测试、排障、验收都只能跑到 `verified`（拿到 `vt`）为止**；`sendlogincode` 只能由用户本人在网页上亲自点击触发（或在用户明确要求并确认号码后由用户自己执行 CLI）。脚本与服务端**没有任何自动发短信路径**。
 - **发码限速不可绕过**：Web 服务端强制同手机号 **60 秒冷却 + 1 小时最多 3 次**；`vt` 有效期很短（要求获取后约 8 分钟内使用，越快越好），且一次图形验证只能支撑有限次尝试，失败需重新验证。
 - **绝不静默覆盖青龙已有 `JD_COOKIE`**：登录成功只落盘到 `<安装目录>/accounts/` 和 `latest_cookie.json`。同步到青龙环境变量必须由用户在网页手动点击；默认按钮为 **合并模式**（同 `pt_pin` 行替换、新 `pt_pin` 追加，保留其他账号）；「覆盖全部账号」在检测到其他 `pt_pin` 且未二次确认时会被服务端直接拒绝（返回 `need_confirm`）。
+- **公开给访客免密使用（可选）**：若用户明确要求「去掉密码公开给别人登录」，将 `config.json` 设为 `"disable_password": true` 重启服务即可。该模式下自动隐藏并禁用读写青龙环境变量的接口（返回 403）、不覆盖 `islogin` 监控 Cookie 与 `latest_cookie.json`，仍保留单手机号 60s/3 次冷却与单 IP 发码限频（`global_send_per_hour` 可选全站小时总量上限）；访客复制自己的 `pt_key`/Cookie 带走。详见 `references/deployment.md`。
 - **凭据即账号**：`pt_key`、访问密码、`config.json`、`accounts/`、抓包含 `salt`/`jcap_sid` 的 JSON 一律视为敏感凭据，只存本地（0600），**严禁提交 Git 仓库**。
 - **两个 `sign` 公式不要混**：`init` 末尾拼 `345{GSALT}`；`sendlogincode` / `dophonelogin` 末尾拼 `{country_code}{phone}3410{salt}`——**后面绝不再拼 `GSALT`**！改公式前先看 `references/protocol.md` 的已验证哈希样本。
 - **合规边界**：仅用于登录本人账号或已明确授权的账号；不用于批量养号、买卖账号或绕过平台风控批量注册。
