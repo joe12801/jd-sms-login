@@ -24,9 +24,19 @@ jd-sms-login/
 ├── README.md                   # 本文件
 ├── LICENSE                     # MIT License
 ├── config.example.json         # 配置模板（实际运行自动生成 config.json，0600）
+├── Dockerfile                  # 独立容器镜像（amd64 + arm64，内置 Node 22 + Python 3.11 + H5ST 依赖）
+├── docker-compose.yml          # 直接拉取 Docker Hub 预构建镜像的编排文件
+├── .dockerignore               # 控制 Docker 构建上下文
+├── docker/
+│   ├── requirements.txt        # 锁定的 Python 依赖（curl_cffi / numpy / Pillow）
+│   ├── package.json            # jdCrypto.js / jdCommon.js 所需的 npm 依赖
+│   ├── package-lock.json       # npm ci 可复现构建锁文件
+│   └── smoke_test.sh           # CI 冒烟测试（健康检查 / 鉴权 / H5ST 离线签名 / Mock 全流程）
+├── .github/workflows/
+│   └── docker.yml              # GitHub Actions：测试后自动构建并推送 Docker Hub + GHCR 多架构镜像
 ├── references/
 │   ├── protocol.md             # sign / ct / tk / se / h5st 公式与精确表单键序、实测坑
-│   └── deployment.md           # 青龙部署细节、卸载方法、配置项说明
+│   └── deployment.md           # 青龙与 Docker 部署细节、卸载方法、配置项说明
 └── scripts/
     ├── jd_sms_client.py        # 纯协议客户端（curl_cffi 同步会话）
     ├── jcap_crypto.py          # JCAP ct/tk/se 纯 Python 加密
@@ -46,7 +56,69 @@ jd-sms-login/
 
 ## 快速开始
 
-### 1. 部署到青龙容器（常驻网页，推荐）
+### 1. Docker 一键部署（推荐，普通 Linux 服务器即可，无需青龙面板）
+
+GitHub Actions 会自动构建 **`linux/amd64` 和 `linux/arm64` 双架构镜像**，构建前在 Runner 内跑完健康检查、密码鉴权、H5ST 离线签名与 Mock 全流程冒烟测试（测试全程不发真实短信），通过后同时推送到 **Docker Hub** 和 **GHCR**：
+
+- Docker Hub（公开免登录拉取）：`joe1280/jd-sms-login:latest`
+- GHCR：`ghcr.io/joe12801/jd-sms-login:latest`
+
+#### 方式 A：`docker run` 一条命令
+
+```bash
+docker pull joe1280/jd-sms-login:latest
+
+docker run -d \
+  --name jd-sms-login \
+  --restart unless-stopped \
+  -p 18992:18992 \
+  -e JDLOGIN_PASS='换成你的强访问密码' \
+  -v jdlogin-data:/data \
+  joe1280/jd-sms-login:latest
+```
+
+打开 `http://<服务器IP>:18992/` 即可使用。若省略 `-e JDLOGIN_PASS=...`，首次启动会自动生成随机密码，可用 `docker logs jd-sms-login` 查看（密码与配置持久化在数据卷 `/data/config.json`）。
+
+升级镜像：
+
+```bash
+docker pull joe1280/jd-sms-login:latest
+docker stop jd-sms-login && docker rm jd-sms-login
+# 再执行上面的 docker run ...（数据在命名卷 jdlogin-data 中，不会丢）
+```
+
+#### 方式 B：`docker compose`
+
+只需下载仓库里的 `docker-compose.yml`（或把整个仓库 clone 下来）：
+
+```bash
+mkdir -p jd-sms-login && cd jd-sms-login
+curl -fsSLO https://raw.githubusercontent.com/joe12801/jd-sms-login/main/docker-compose.yml
+
+# 可选：写入环境变量覆盖默认密码
+echo "JDLOGIN_PASS=换成你的强访问密码" > .env
+
+docker compose pull
+docker compose up -d
+# 浏览器访问 http://<服务器IP>:18992/
+```
+
+`docker-compose.yml` 默认使用 `pull_policy: always` 直接拉取 Docker Hub 预构建镜像，并将宿主机当前目录下的 `./data` 挂载到容器 `/data` 持久化；如需用本地源码自行构建，执行 `docker compose up -d --build`。
+
+#### 容器环境变量说明
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `JDLOGIN_PASS` | 自动生成 | 网页访问密码；显式设置时会覆盖 `config.json` 里已有的旧密码（重启生效） |
+| `JDLOGIN_DISABLE_PASSWORD` | `0` | 设为 `"1"` 开启免密公开模式（自动禁用青龙环境变量接口，详见下文） |
+| `JDLOGIN_GLOBAL_SEND_PER_HOUR` | `0` | 免密公开模式下可选的全站每小时发码上限，`0` = 不限全站总量 |
+| `JDLOGIN_PORT` | `18992` | 容器内监听端口（一般不改，改宿主机映射端口即可，compose 里用 `HOST_PORT`） |
+| `JDLOGIN_DATA_DIR` | `/data` | 容器内数据目录（存 `config.json`、`accounts/`、`backups/`、`latest_cookie.json`），挂载此目录即可持久化 |
+| `QL_LOOPBACK` | `http://127.0.0.1:5700` | 可选：独立容器想把 Cookie 合并同步到**外部青龙**时，设为 `http://<青龙IP>:5700` |
+
+> **关于青龙同步**：独立容器里默认只把登录成功的 Cookie 保存到 `/data/accounts/` 并在网页展示，由用户自己复制带走；不挂载宿主机青龙目录就不会改动任何青龙文件。若确实需要在网页点「合并同步到青龙 JD_COOKIE」，设置 `QL_LOOPBACK=http://<青龙宿主机可达IP>:5700` 并通过 `QL_ADMIN_PASS`（或 `/data/config.json` 的 `ql_admin_pass`）提供青龙管理员密码。不要把 `apply_proxy_patch.py` / `watchdog.sh` 用在独立容器上（那两个脚本只针对青龙容器内部挂载 `/jdlogin/`）。
+
+### 2. 部署到青龙容器（常驻网页，挂载到青龙 `/jdlogin/`）
 
 把整个仓库（或仅 `scripts/` 目录）上传到青龙容器内（例如 `/tmp/jd-sms-login`），在**容器内**以 root 执行：
 
@@ -79,7 +151,7 @@ python3 /ql/data/jd_login_web/apply_proxy_patch.py --remove
 pm2 restart qinglong
 ```
 
-### 2. 本地 Mock 联调（零网络、零短信、零文件副作用）
+### 3. 本地 Mock 联调（零网络、零短信、零文件副作用）
 
 不连京东服务器即可体验完整网页与 API 流程：
 
@@ -90,7 +162,7 @@ JDLOGIN_MOCK=1 python3 scripts/jdlogin_server.py --port 18992
 
 Mock 模式下：手动点选坐标 `x > 50` 即视为通过，任意 4~8 位数字短信码返回模拟 `pt_key`；**不会写任何 Cookie 文件、不会更新 `islogin`、也不能写入真实青龙环境变量**。
 
-### 2.1 可选：公开给访客免密使用（绑定独立域名）
+### 3.1 可选：公开给访客免密使用（绑定独立域名）
 
 如果你希望**公开这个登录页，让访客登录他们自己的京东号并复制各自的 `pt_key`**：
 
@@ -109,8 +181,9 @@ Mock 模式下：手动点选坐标 `x > 50` 即视为通过，任意 4~8 位数
 - 为防止陌生人改动你的服务器：**自动禁用**一键读写青龙 `JD_COOKIE` 接口（返回 403，页面隐藏同步区块），也不覆盖你本地 islogin 监控的 `cookie.json` 和 `latest_cookie.json`（访客记录只按 `pt_pin` 存到 `accounts/`）。
 - 仍保留单手机号 60s 冷却 + 1h ≤3 次的防短信轰炸限制，以及单 IP 每小时发码限频；`global_send_per_hour > 0` 可额外开启全站小时总量限制。
 - 用域名反代时，Nginx 把 `/` 反代到 `http://127.0.0.1:5700/jdlogin/`（或直接反代到容器内 `18992` 端口）即可，前端会自动适配根路径；建议用 `certbot` 申请 HTTPS 证书。
+- **Docker 方式开启免密**：`docker run` 加 `-e JDLOGIN_DISABLE_PASSWORD=1`，或在 `.env` 写 `JDLOGIN_DISABLE_PASSWORD=1` 后 `docker compose up -d` 即可；恢复密码保护去掉该变量重启即可。
 
-### 3. 纯 Python 客户端（自己编排脚本）
+### 4. 纯 Python 客户端（自己编排脚本）
 
 依赖：Python 3.10+、`curl_cffi`、`numpy`、`Pillow`；Node.js + 开源 `jdCrypto.js`。
 

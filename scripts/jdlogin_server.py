@@ -24,14 +24,16 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(ROOT, 'config.json')
-ACCOUNTS_DIR = os.path.join(ROOT, 'accounts')
-BACKUP_DIR = os.path.join(ROOT, 'backups')
+DATA_DIR = os.environ.get('JDLOGIN_DATA_DIR') or ROOT
+CONFIG_PATH = os.path.join(DATA_DIR, 'config.json')
+ACCOUNTS_DIR = os.path.join(DATA_DIR, 'accounts')
+BACKUP_DIR = os.path.join(DATA_DIR, 'backups')
 DEFAULT_ISLOGIN_DIR = '/ql/data/jd_islogin'
 ISLOGIN_DIR = DEFAULT_ISLOGIN_DIR  # re-resolved from config/env after load_config()
-QL_JWT_CACHE = os.path.join(ROOT, '.ql_jwt_cache.json')
+QL_JWT_CACHE = os.path.join(DATA_DIR, '.ql_jwt_cache.json')
 QL_LOOPBACK = os.environ.get('QL_LOOPBACK', 'http://127.0.0.1:5700')
 
+os.makedirs(DATA_DIR, exist_ok=True)
 os.makedirs(ACCOUNTS_DIR, exist_ok=True)
 os.makedirs(BACKUP_DIR, exist_ok=True)
 
@@ -67,8 +69,12 @@ def load_config():
         except Exception:
             cfg = {}
     changed = False
-    if not cfg.get('password'):
-        cfg['password'] = os.environ.get('JDLOGIN_PASS') or secrets.token_urlsafe(9)
+    env_pass = os.environ.get('JDLOGIN_PASS')
+    if env_pass and cfg.get('password') != env_pass:
+        cfg['password'] = env_pass
+        changed = True
+    elif not cfg.get('password'):
+        cfg['password'] = env_pass or secrets.token_urlsafe(9)
         changed = True
     if not cfg.get('secret'):
         cfg['secret'] = secrets.token_hex(32)
@@ -79,6 +85,11 @@ def load_config():
 
 
 CFG = load_config()
+if os.environ.get('JDLOGIN_GLOBAL_SEND_PER_HOUR') is not None and os.environ.get('JDLOGIN_GLOBAL_SEND_PER_HOUR') != '':
+    try:
+        CFG['global_send_per_hour'] = max(0, int(os.environ['JDLOGIN_GLOBAL_SEND_PER_HOUR']))
+    except Exception:
+        pass
 ISLOGIN_DIR = os.environ.get('JDLOGIN_ISLOGIN_DIR') or CFG.get('islogin_dir') or DEFAULT_ISLOGIN_DIR
 AUTH_TOKEN = hmac.new(CFG['secret'].encode(), ('jdlogin-web-v1:' + CFG['password']).encode(), hashlib.sha256).hexdigest()
 AUTH_DISABLED = bool(CFG.get('disable_password')) or os.environ.get('JDLOGIN_DISABLE_PASSWORD') == '1'
@@ -366,7 +377,7 @@ def save_success(t, res):
     atomic_write_text(tp, ck, 0o600)
     saved.append(tp)
     if not AUTH_DISABLED:
-        lp = os.path.join(ROOT, 'latest_cookie.json')
+        lp = os.path.join(DATA_DIR, 'latest_cookie.json')
         atomic_write_json(lp, meta, 0o600)
 
     # Link to existing islogin checker cookie.json (never touches Qinglong JD_COOKIE; skipped in public no-auth mode)
@@ -1365,8 +1376,12 @@ def main():
     args = ap.parse_args()
     threading.Thread(target=cleanup_loop, daemon=True).start()
     srv = Server((args.host, args.port), Handler)
-    print('JD login web service listening on http://%s:%d (root=%s)' % (args.host, args.port, ROOT), flush=True)
-    print('Access password file: %s' % CONFIG_PATH, flush=True)
+    print('JD login web service listening on http://%s:%d (root=%s, data=%s)' % (args.host, args.port, ROOT, DATA_DIR), flush=True)
+    print('Config file: %s' % CONFIG_PATH, flush=True)
+    if AUTH_DISABLED:
+        print('Auth mode: password-free public mode (Qinglong env APIs disabled)', flush=True)
+    else:
+        print('Access password: %s' % CFG.get('password'), flush=True)
     srv.serve_forever()
 
 

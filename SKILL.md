@@ -39,6 +39,21 @@ stone eid_token → wxapplogin v2/login(init) → JCAP fp / check / verify（tp=
 - **两个 `sign` 公式不要混**：`init` 末尾拼 `345{GSALT}`；`sendlogincode` / `dophonelogin` 末尾拼 `{country_code}{phone}3410{salt}`——**后面绝不再拼 `GSALT`**！改公式前先看 `references/protocol.md` 的已验证哈希样本。
 - **合规边界**：仅用于登录本人账号或已明确授权的账号；不用于批量养号、买卖账号或绕过平台风控批量注册。
 
+## 方式零：独立 Docker 容器（无需青龙，GitHub Actions 预构建 amd64/arm64 镜像）
+
+任意普通 Linux 服务器（x86_64 / ARM64）可直接拉取 Docker Hub 公开镜像运行：
+
+```bash
+docker run -d --name jd-sms-login --restart unless-stopped \
+  -p 18992:18992 -e JDLOGIN_PASS='设置访问密码' \
+  -v jdlogin-data:/data joe1280/jd-sms-login:latest
+# 浏览器访问 http://<服务器IP>:18992/ ；GHCR 镜像为 ghcr.io/joe12801/jd-sms-login:latest
+```
+
+- 镜像内置 Node 22、Python 3.11 venv、`curl_cffi`/`numpy`/`Pillow`、锁定 commit 且 SHA256 校验的 `jdCrypto.js` + `jdCommon.js` 及全部 npm 依赖；CI 每次推送前自动跑健康检查、H5ST 离线签名与 Mock 全流程冒烟测试（绝不发真实短信）。
+- 数据持久化目录为 `/data`（由环境变量 `JDLOGIN_DATA_DIR` 控制；不设该环境变量时默认仍是脚本所在目录，青龙内行为不变）。
+- 常用环境变量：`JDLOGIN_PASS`（非空即覆盖旧密码）、`JDLOGIN_DISABLE_PASSWORD=1`（免密公开模式，自动禁用青龙环境变量接口）、`JDLOGIN_GLOBAL_SEND_PER_HOUR`、`QL_LOOPBACK`（如需从独立容器同步到外部青龙 API，设为 `http://<青龙IP>:5700` 并配置 `QL_ADMIN_PASS`）。详细说明见 `references/deployment.md` 第 7 节。
+
 ## 方式一：常驻网页（推荐，青龙 5700 端口 `/jdlogin/`）
 
 把 `scripts/` 整个目录上传到目标青龙容器内（或挂载进容器），在**容器内**以 root 执行一次：

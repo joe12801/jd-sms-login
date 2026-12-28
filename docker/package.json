@@ -1,0 +1,12 @@
+{
+  "name": "jd-sms-login-crypto-deps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Runtime npm dependencies for open-source jdCrypto.js / jdCommon.js (H5ST 3.1)",
+  "dependencies": {
+    "axios": "1.23.0",
+    "console-table-printer": "2.16.4",
+    "crypto-js": "4.2.0",
+    "https-proxy-agent": "9.1.1"
+  }
+}

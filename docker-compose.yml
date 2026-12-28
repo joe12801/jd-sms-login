@@ -1,0 +1,22 @@
+services:
+  jd-sms-login:
+    image: joe1280/jd-sms-login:latest
+    # 默认直接拉取 Docker Hub 上的预构建镜像；如需本地源码构建，执行 docker compose up -d --build
+    pull_policy: always
+    build: .
+    container_name: jd-sms-login
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-18992}:18992"
+    environment:
+      # 网页访问密码：留空则自动生成并持久化到 ./data/config.json（也可 docker logs jd-sms-login 查看）
+      JDLOGIN_PASS: ${JDLOGIN_PASS:-}
+      # 公开免密模式：设为 "1" 开启（会自动禁用并隐藏青龙环境变量同步接口）
+      JDLOGIN_DISABLE_PASSWORD: ${JDLOGIN_DISABLE_PASSWORD:-0}
+      # 免密公开模式下可选的全站每小时发码上限，0 表示不按全站总量限制
+      JDLOGIN_GLOBAL_SEND_PER_HOUR: ${JDLOGIN_GLOBAL_SEND_PER_HOUR:-0}
+      # 如需在独立容器中把 Cookie 合并同步到外部青龙（可选，默认不同步）：
+      # QL_LOOPBACK: http://192.168.1.10:5700
+      # QL_ADMIN_PASS: 你的青龙管理员密码
+    volumes:
+      - ./data:/data

@@ -1,6 +1,7 @@
 # Secrets & runtime state (NEVER commit)
 config.json
 accounts/
+data/
 latest_cookie.json
 backups/
 .ql_jwt_cache.json

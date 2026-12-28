@@ -96,3 +96,42 @@ pm2 restart qinglong
   - `ql_pass_source_file`：可选，从指定脚本提取 `QL_ADMIN_PASS` 的路径。
   - `islogin_dir`：可选，islogin 检查脚本目录。
   - `jdcrypto_js`：可选，`jdCrypto.js` 的绝对路径（找不到时 `h5st_node.js` 自动搜索常见青龙脚本目录）。
+
+## 7. 独立 Docker 容器部署（GitHub Actions 多架构构建）
+
+仓库根目录提供 `Dockerfile`、`docker-compose.yml` 与 `.github/workflows/docker.yml`，可在任意安装了 Docker 的 Linux 服务器（x86_64 或 ARM64，如甲骨文 ARM 机）上直接运行，**不要求安装青龙面板**。
+
+### 镜像与构建流水线
+
+- 镜像地址：
+  - Docker Hub：`joe1280/jd-sms-login:latest`（公开仓库，无需登录即可 `docker pull`）
+  - GHCR：`ghcr.io/joe12801/jd-sms-login:latest`（GitHub Packages 默认私有；如需公开免登录拉取，在 `https://github.com/users/joe12801/packages/container/jd-sms-login/settings` 的 Change visibility 改为 Public）
+- 架构：`linux/amd64`、`linux/arm64`。
+- 基础镜像：`node:22-bookworm-slim`（自带 Node 22），安装 Debian 12 自带 Python 3.11 到独立 venv `/opt/venv`。
+- 镜像内置内容：
+  - Python 依赖固定在 `docker/requirements.txt`（`curl_cffi==0.17.1`、`numpy==2.4.6`、`Pillow==13.0.0`，均有 amd64/arm64 二进制 wheel，无需 gcc 编译）。
+  - `jdCrypto.js` 与 **`jdCommon.js`** 固定在 `shufflewzc/faker4` 的具体 commit（`c3b9633c…`），下载时做 **SHA256 强校验**，放到 `/app/lib/`。注意 `jdCrypto.js` 依赖 `./jdCommon` 和 npm 包 `crypto-js`，而 `jdCommon.js` 在顶层 `require` 中还会加载 `axios`、`console-table-printer`、`https-proxy-agent`（这些包已全部写入 `docker/package.json` 并用 `npm ci` + lockfile 安装到 `/app/node_modules`）。
+  - 应用脚本放在只读代码目录 `/app`，运行状态放在数据目录 `/data`（环境变量 `JDLOGIN_DATA_DIR=/data`）。
+- CI 流程（`.github/workflows/docker.yml`）：
+  1. 在 GitHub Runner 本地构建 `linux/amd64` 镜像并运行 `docker/smoke_test.sh`：密码鉴权与错误密码拒绝、未授权访问青龙接口返回 401、`config.json` 持久化到挂载目录、容器内离线 `compute_h5st` 生成 8 段 H5ST、`JDLOGIN_PASS` 覆盖持久化密码、`JDLOGIN_MOCK=1` 全流程登录与零 Cookie 落盘校验。
+  2. 冒烟测试全绿后，用 buildx + QEMU 构建 `linux/amd64,linux/arm64` 多架构清单，同时推送到 Docker Hub（登录凭据存于 GitHub Secrets `DOCKERHUB_TOKEN`）与 GHCR（自动 `GITHUB_TOKEN`）。
+  3. 纯文档改动（`*.md`、`SKILL.md`、`references/` 等）不会触发镜像重构建。
+
+### 容器配置与数据目录
+
+- 代码内目录解析规则：`DATA_DIR = os.environ.get('JDLOGIN_DATA_DIR') or ROOT`（默认仍是脚本所在目录，因此青龙内现有安装完全不受影响）。
+- 新增/相关环境变量：
+  - `JDLOGIN_DATA_DIR`：配置、账号、备份、JWT 缓存等运行数据的根目录（容器默认 `/data`）。
+  - `JDLOGIN_PASS`：网页访问密码。只要非空就会覆盖 `config.json` 里的旧密码；留空则沿用 `config.json`（首次自动生成）。
+  - `JDLOGIN_DISABLE_PASSWORD=1`：开启免密公开模式（等同于 `config.json` 的 `disable_password: true`）。
+  - `JDLOGIN_GLOBAL_SEND_PER_HOUR`：覆盖 `config.json` 的 `global_send_per_hour`。
+  - `JDLOGIN_HOST` / `JDLOGIN_PORT`：监听地址与端口（镜像内默认 `0.0.0.0:18992`）。
+  - `QL_LOOPBACK`：青龙 API 基地址。独立容器默认 `http://127.0.0.1:5700` 指向容器自身（即不连外部青龙）；如需同步到外部青龙，改为 `http://<青龙IP>:5700` 并配置 `QL_ADMIN_PASS`。
+- 运行示例：
+  ```bash
+  docker run -d --name jd-sms-login --restart unless-stopped \
+    -p 18992:18992 -e JDLOGIN_PASS='your-strong-pass' \
+    -v jdlogin-data:/data joe1280/jd-sms-login:latest
+  ```
+- 反向代理（如 Nginx / Caddy）：直接把域名根路径 `/` 代理到 `http://127.0.0.1:18992/`（无需 `/jdlogin` 前缀），并在代理头里传 `X-Forwarded-For $remote_addr`（`$proxy_add_x_forwarded_for`）以便单 IP 限频识别真实访客 IP。
+
