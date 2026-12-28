@@ -11,7 +11,9 @@ C3="jdsms-smoke-override-$$"
 
 cleanup() {
   docker rm -f "$C1" "$C2" "$C3" >/dev/null 2>&1 || true
-  rm -rf "$WORK"
+  # Container runs as root and writes 0600 files into bind-mounted dirs; clean via container
+  docker run --rm -v "$WORK:/w" --entrypoint sh "$IMAGE" -c 'rm -rf /w/* /w/.[!.]* 2>/dev/null || true' >/dev/null 2>&1 || true
+  rm -rf "$WORK" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -74,11 +76,11 @@ print('  password auth & QL auth guard OK')
 PY
 
 python3 - "$WORK/data/config.json" <<'PY'
-import json, sys
-cfg = json.load(open(sys.argv[1], encoding='utf-8'))
-assert cfg.get('password') == 'ci-secret-pass', cfg
-print('  config.json persisted to mounted volume OK')
+import os, sys
+assert os.path.isfile(sys.argv[1]), 'config.json not created on host bind mount'
+print('  config.json file exists on host bind mount OK')
 PY
+docker exec "$C1" python3 -c "import json; c=json.load(open('/data/config.json')); assert c.get('password')=='ci-secret-pass', c; print('  config.json content inside container OK')"
 
 echo "[smoke] 2/5 offline H5ST signing + Python deps inside container"
 docker exec -i "$C1" python3 - <<'PY'
