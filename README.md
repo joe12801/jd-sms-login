@@ -61,7 +61,7 @@ jd-sms-login/
 GitHub Actions 会自动构建 **`linux/amd64` 和 `linux/arm64` 双架构镜像**，构建前在 Runner 内跑完健康检查、密码鉴权、H5ST 离线签名与 Mock 全流程冒烟测试（测试全程不发真实短信），通过后同时推送到 **Docker Hub** 和 **GHCR**：
 
 - Docker Hub（公开免登录拉取）：`joe1280/jd-sms-login:latest`
-- GHCR：`ghcr.io/joe12801/jd-sms-login:latest`
+- GHCR（同样公开免登录拉取）：`ghcr.io/joe12801/jd-sms-login:latest`
 
 #### 方式 A：`docker run` 一条命令
 

@@ -103,9 +103,9 @@ pm2 restart qinglong
 
 ### 镜像与构建流水线
 
-- 镜像地址：
-  - Docker Hub：`joe1280/jd-sms-login:latest`（公开仓库，无需登录即可 `docker pull`）
-  - GHCR：`ghcr.io/joe12801/jd-sms-login:latest`（GitHub Packages 默认私有；如需公开免登录拉取，在 `https://github.com/users/joe12801/packages/container/jd-sms-login/settings` 的 Change visibility 改为 Public）
+- 镜像地址（两边均已实测**公开免登录** `docker pull`）：
+  - Docker Hub：`joe1280/jd-sms-login:latest`
+  - GHCR：`ghcr.io/joe12801/jd-sms-login:latest`
 - 架构：`linux/amd64`、`linux/arm64`。
 - 基础镜像：`node:22-bookworm-slim`（自带 Node 22），安装 Debian 12 自带 Python 3.11 到独立 venv `/opt/venv`。
 - 镜像内置内容：
