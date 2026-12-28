@@ -1,0 +1,23 @@
+# Secrets & runtime state (NEVER commit)
+config.json
+accounts/
+latest_cookie.json
+backups/
+.ql_jwt_cache.json
+*.cookie
+*cookie*.json
+!config.example.json
+
+# Dependencies & caches
+pylibs/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs, pid, runtime artifacts
+*.log
+*.pid
+dist/
+*.zip
+.DS_Store

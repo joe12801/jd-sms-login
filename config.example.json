@@ -1,0 +1,7 @@
+{
+  "password": "change-me-or-leave-empty-for-auto-generated",
+  "ql_admin_pass": "",
+  "ql_pass_source_file": "/ql/data/pw_node/watchdog.sh",
+  "islogin_dir": "/ql/data/jd_islogin",
+  "jdcrypto_js": ""
+}

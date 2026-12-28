@@ -1,0 +1,90 @@
+# 青龙容器常驻部署详解与避坑
+
+## 1. 运行环境实测结论
+
+- 目标环境：青龙面板 Docker 容器（实测 Alpine musl **aarch64**，也兼容 Debian/glibc；Python 3.11、Node 22/24 均可）。
+- 依赖最小集：
+  - 系统 Python 3 + `numpy` + `Pillow`（很多青龙镜像已预装）。
+  - `curl_cffi`（带原生 `.so`，装在 `<安装目录>/pylibs` 下即可，`jd_sms_client.py` 会自动把同级 `pylibs` 插进 `sys.path`）。Alpine 上直接 `python3 -m pip install --target /ql/data/jd_login_web/pylibs curl_cffi` 会拉到 musllinux wheel（实测 `curl_cffi 0.17.1` 正常）。
+  - Node.js + 开源 `jdCrypto.js`（青龙拉取的 `shufflewzc_faker4` 等脚本仓库里就有 `function/jdCrypto.js`，`h5st_node.js` 自动扫描 `/ql/data/scripts`、`/ql/scripts`、`/scripts`、`/ql/data/repo` 下的 `*/function/jdCrypto.js` 和 `*/utils/jdCrypto.js`）。
+- 本服务**不依赖**任何 Rabbit 运行时、`/tmp/rb_root`、Rabbit 私有 Python、PyArmor、mock `madrabbit`、私有 `.so` 或私有 ONNX 模型。容器内杀掉并删除这些研究残留后，服务照常独立运行。
+
+## 2. 端口与挂载架构
+
+```
+浏览器 → http://<IP>:5700/jdlogin/... （青龙 Express，公开端口 5700）
+        └─ app.use('/jdlogin', ...) 原生 http.request 流式反代
+            → http://127.0.0.1:18992/... （jdlogin_server.py，仅监听 loopback）
+```
+
+- `jdlogin_server.py` 只监听 `127.0.0.1:18992`（可用 `--host`/`--port` 或环境变量 `JDLOGIN_HOST`/`JDLOGIN_PORT` 改，但改了端口要同步 `apply_proxy_patch.py` 和 `watchdog.sh` 里的端口），不直接对外暴露，外网只能经青龙 `5700` 端口访问。
+- Express 挂载点会自动剥离 `/jdlogin` 前缀（后端收到的 `req.url` 是 `/` 或 `/api/...`）。前端 JS 自动检测 `location.pathname.indexOf('/jdlogin') === 0` 来拼 `BASE`，所以直接访问 `http://127.0.0.1:18992/`（本机调试）也能正常工作。
+
+## 3. `express.js` 补丁为什么必须挂在 `cors()` 之后、body-parser 之前
+
+- 文件路径：容器内 `/ql/static/build/loaders/express.js`（可用环境变量 `QL_EXPRESS_JS` 覆盖）。
+- 锚点：`    app.use((0, cors_1.default)());`。
+- 青龙自身在路由前注册了 `body_parser` 和 JWT 鉴权中间件；如果把 `/jdlogin` 挂在它们后面，请求体会被提前消费或要求青龙登录态。
+- 本补丁把代码插在该锚点**后面紧接着的位置**（仍在 body-parser/JWT 之前），用 Node 原生 `http.request` 把 `req` 直接 `pipe` 给 `127.0.0.1:18992`，响应剔除 `connection`/`transfer-encoding`/`keep-alive` 后回写，不碰请求体解析。
+- 标记：`// JD_LOGIN_PROXY_MOUNT_V1` … `// END_JD_LOGIN_PROXY_MOUNT_V1`，幂等。
+- 首次安装自动备份原文件到 `<安装目录>/backups/express.js.orig`。
+- `python3 apply_proxy_patch.py --remove` 可精确移除补丁块（恢复锚点原样）；退出码约定：文件变更返回 `10`（`watchdog.sh` 据此执行 `pm2 restart qinglong`），无变更返回 `0`。
+- `pm2 restart qinglong` 在青龙容器内约 5~9 秒完成，重启期间短暂断开后自动恢复。
+
+## 4. 自启与看门狗（重点避坑）
+
+- **坑：`extra.sh` 默认不执行。** 青龙只有在 `config.sh` 里 `EnableExtraShell="true"` 时才在启动时执行 `extra.sh`。往 `extra.sh` 追加一行可以作为辅助，但**绝不能只靠它**。
+- **可靠机制：青龙数据库 cron 任务。**
+  - `deploy_qinglong.py` 调用青龙 loopback API `POST http://127.0.0.1:5700/api/crons` 创建任务：
+    - `name`: `jd_login_web_watchdog`
+    - `command`: `sh /ql/data/jd_login_web/watchdog.sh`（按 `--dir` 实际目录生成）
+    - `schedule`: `*/2 * * * *`
+  - 青龙调度器会把启用的任务写入容器 `/etc/crontabs/root`（行内带 `ID=<任务ID>`，以 `bash ... system-cron.sh` 形式执行）。重启容器后 crond 由青龙恢复，看门狗 2 分钟内拉起一切。
+  - 若同名任务已存在但处于禁用状态，`deploy_qinglong.py` 会自动调用 `/api/crons/enable` 启用；命令或周期不一致会 `PUT /api/crons` 修正，不会重复建多个任务。
+- **看门狗职责（`watchdog.sh`）：**
+  1. `flock -n /tmp/jdlogin_watchdog.lock` 防并发重入（手动跑 + cron 同时触发不会起两个服务）。
+  2. `curl` 探测 `127.0.0.1:18992/api/ping`：非 200 时 kill 残留 `jdlogin_server.py`，在子 shell 里 `unset` 所有代理变量并 `nohup setsid python3 ...` 脱离会话启动（因此 cron 任务脚本退出后，服务进程被 init 收养、`PPID=1` 继续常驻，不会被 task runner 连带清理）。实测杀进程后手动执行看门狗，约 4 秒恢复 200，且多次 cron tick 后进程稳定存活。
+  3. 运行 `apply_proxy_patch.py`，若返回 `10` 则 `pm2 restart qinglong`（自动修复 `ql update` 覆盖挂载的情况）。
+  4. 自动截断超过 2MB 的 `watchdog.log` / `server.log`。
+
+## 5. 手动运维常用命令（在青龙容器内执行）
+
+```bash
+# 立即拉起服务并确保反代已挂载
+sh /ql/data/jd_login_web/watchdog.sh
+
+# 查看服务与看门狗日志
+tail -n 50 /ql/data/jd_login_web/server.log
+tail -n 50 /ql/data/jd_login_web/watchdog.log
+
+# 检查进程与端口
+ps -eo pid,ppid,args | grep jdlogin_server.py | grep -v grep
+netstat -tlnp | grep -E '18992|5700'
+
+# 查看当前网页访问密码（不要外发）
+cat /ql/data/jd_login_web/config.json
+
+# 卸载反代挂载（会重启青龙使卸载生效）
+python3 /ql/data/jd_login_web/apply_proxy_patch.py --remove
+pm2 restart qinglong
+# 如需连看门狗 cron 一起撤掉：在青龙面板「定时任务」里删除/禁用 jd_login_web_watchdog
+```
+
+## 6. 与青龙 `JD_COOKIE` 及 islogin 检查的联动规则
+
+- **不自动碰 `JD_COOKIE`**：登录成功后只写：
+  - `<dir>/accounts/<safe_pin>.json` 和 `.txt`（0600）
+  - `<dir>/latest_cookie.json`（0600，含 `ck`/`pt_key`/`pt_pin`/`ts` 等）
+- **若存在 islogin 定时检查目录** `/ql/data/jd_islogin`（可用 `config.json` 的 `islogin_dir` 或环境变量 `JDLOGIN_ISLOGIN_DIR` 改）：会自动备份旧的 `cookie.json` 到 `backups/`，原子写入新 `cookie.json`，并把 `state.json` 的 `last_check_ts` 置 0，让既有 islogin 检查脚本下一轮立即检查新 Cookie。若该目录不存在则自动跳过，不影响登录本身。
+- **同步到青龙 `JD_COOKIE`**（仅用户网页点击触发）：
+  - 青龙 API 鉴权：优先用环境变量 `QL_ADMIN_PASS` 或 `config.json` 的 `ql_admin_pass`；未配置时尝试从 `config.json` `ql_pass_source_file`（默认 `/ql/data/pw_node/watchdog.sh`）提取 `QL_ADMIN_PASS=`。向 `http://127.0.0.1:5700/api/user/login`（loopback，禁代理）请求 JWT 并缓存于 `<dir>/.ql_jwt_cache.json`（0600），401 时自动重登重试一次。
+  - 注意青龙单管理员 JWT 特性：新的登录可能使旧 JWT 失效，服务已做 401 自动重登，不会因此中断；外部自建工具调青龙 API 遇到 401 也应自行刷新 JWT，别高频猛刷登录接口。
+  - 多行合并：青龙允许一条 `JD_COOKIE` 里存多行 `pt_key=...;pt_pin=...;`（或用 `&` 分隔的农场格式按原行保留）。合并逻辑按行解析 `pt_pin`，同 pin 行替换、新 pin 追加，其他账号原样保留。`mode='replace'` 若检测到已有其他 `pt_pin` 且 `confirm_overwrite != True`，服务端直接返回 `need_confirm` 拒绝执行。
+- **MOCK 模式零副作用**：`JDLOGIN_MOCK=1` 仅用于本地网页/接口联调，登录成功不会写 `accounts/`、`latest_cookie.json` 或 `islogin` 目录，也不会发 `islogin` 请求，`/api/apply_ql_env` 会被服务端直接拒绝。
+- **`config.json` 完整可选键**（参考根目录 `config.example.json`）：
+  - `password`：网页访问密码（首次启动缺省自动生成 `token_urlsafe(9)` 并写回）。
+  - `secret`：HMAC 签名密钥（自动生成 64 位 hex）。
+  - `ql_admin_pass`：可选，用于同步 `JD_COOKIE`。
+  - `ql_pass_source_file`：可选，从指定脚本提取 `QL_ADMIN_PASS` 的路径。
+  - `islogin_dir`：可选，islogin 检查脚本目录。
+  - `jdcrypto_js`：可选，`jdCrypto.js` 的绝对路径（找不到时 `h5st_node.js` 自动搜索常见青龙脚本目录）。
