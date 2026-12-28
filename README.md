@@ -116,7 +116,7 @@ docker compose up -d
 | `JDLOGIN_DATA_DIR` | `/data` | 容器内数据目录（存 `config.json`、`accounts/`、`backups/`、`latest_cookie.json`），挂载此目录即可持久化 |
 | `QL_LOOPBACK` | `http://127.0.0.1:5700` | 可选：独立容器想把 Cookie 合并同步到**外部青龙**时，设为 `http://<青龙IP>:5700` |
 
-> **关于青龙同步**：独立容器里默认只把登录成功的 Cookie 保存到 `/data/accounts/` 并在网页展示，由用户自己复制带走；不挂载宿主机青龙目录就不会改动任何青龙文件。若确实需要在网页点「合并同步到青龙 JD_COOKIE」，设置 `QL_LOOPBACK=http://<青龙宿主机可达IP>:5700` 并通过 `QL_ADMIN_PASS`（或 `/data/config.json` 的 `ql_admin_pass`）提供青龙管理员密码。不要把 `apply_proxy_patch.py` / `watchdog.sh` 用在独立容器上（那两个脚本只针对青龙容器内部挂载 `/jdlogin/`）。
+> **关于青龙同步**：独立容器里默认只把登录成功的 Cookie 保存到 `/data/accounts/` 并在网页展示，由用户自己复制带走；不挂载宿主机青龙目录就不会改动任何青龙文件。若确实需要在网页点「合并同步到青龙 JD_COOKIE」，设置 `QL_LOOPBACK=http://<青龙宿主机可达IP>:5700`，并配置鉴权（二选一）：推荐青龙「系统设置 → 应用设置」里的 OpenAPI `QL_CLIENT_ID` / `QL_CLIENT_SECRET`（或 `config.json` 的 `ql_client_id` / `ql_client_secret`，应用需勾选「环境变量」权限，走 `/open/envs` 且令牌有效期约 30 天、不会顶掉网页端登录态）；未配置 OpenAPI 时回退到 `QL_ADMIN_PASS`（或 `ql_admin_pass`）管理员密码登录。不要把 `apply_proxy_patch.py` / `watchdog.sh` 用在独立容器上（那两个脚本只针对青龙容器内部挂载 `/jdlogin/`）。
 
 ### 2. 部署到青龙容器（常驻网页，挂载到青龙 `/jdlogin/`）
 

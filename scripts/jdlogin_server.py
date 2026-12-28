@@ -31,6 +31,7 @@ BACKUP_DIR = os.path.join(DATA_DIR, 'backups')
 DEFAULT_ISLOGIN_DIR = '/ql/data/jd_islogin'
 ISLOGIN_DIR = DEFAULT_ISLOGIN_DIR  # re-resolved from config/env after load_config()
 QL_JWT_CACHE = os.path.join(DATA_DIR, '.ql_jwt_cache.json')
+QL_OPENAPI_CACHE = os.path.join(DATA_DIR, '.ql_openapi_cache.json')
 QL_LOOPBACK = os.environ.get('QL_LOOPBACK', 'http://127.0.0.1:5700')
 
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -174,13 +175,63 @@ def get_ql_admin_token(force=False):
     return tok
 
 
+def get_ql_openapi_creds():
+    cid = os.environ.get('QL_CLIENT_ID') or CFG.get('ql_client_id') or ''
+    csec = os.environ.get('QL_CLIENT_SECRET') or CFG.get('ql_client_secret') or ''
+    return str(cid).strip(), str(csec).strip()
+
+
+def get_ql_openapi_token(force=False):
+    now = time.time()
+    if not force and os.path.exists(QL_OPENAPI_CACHE):
+        try:
+            d = json.load(open(QL_OPENAPI_CACHE, encoding='utf-8'))
+            if float(d.get('exp', 0)) - 300 > now and d.get('token'):
+                return d['token']
+        except Exception:
+            pass
+    cid, csec = get_ql_openapi_creds()
+    if not (cid and csec):
+        raise RuntimeError('未配置青龙 OpenAPI ql_client_id / ql_client_secret')
+    qs = urllib.parse.urlencode({'client_id': cid, 'client_secret': csec})
+    req = urllib.request.Request(QL_LOOPBACK + '/open/auth/token?' + qs, method='GET')
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with op.open(req, timeout=15) as r:
+        res = json.loads(r.read().decode('utf-8'))
+    d = (res.get('data') or {}) if isinstance(res, dict) else {}
+    tok = d.get('token') or ''
+    if not tok:
+        raise RuntimeError('青龙 OpenAPI 获取 token 失败（请核对应用设置中的 Client ID/Secret）: %s' % str(res.get('message') if isinstance(res, dict) else res)[:120])
+    raw_exp = d.get('expiration')
+    try:
+        exp = float(raw_exp)
+        if exp <= 0:
+            exp = now + 25 * 86400
+        elif exp < now:
+            exp = now + exp  # duration in seconds
+    except Exception:
+        exp = now + 25 * 86400
+    try:
+        atomic_write_json(QL_OPENAPI_CACHE, {'token': tok, 'exp': exp}, 0o600)
+    except Exception:
+        pass
+    return tok
+
+
 def ql_api(path, method='GET', body=None):
     op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    cid, csec = get_ql_openapi_creds()
+    use_open = bool(cid and csec)
     for attempt in range(2):
-        tok = get_ql_admin_token(force=(attempt > 0))
+        if use_open:
+            tok = get_ql_openapi_token(force=(attempt > 0))
+            req_path = '/open/' + path[len('/api/'):] if path.startswith('/api/') else path
+        else:
+            tok = get_ql_admin_token(force=(attempt > 0))
+            req_path = path
         data = json.dumps(body, ensure_ascii=False).encode('utf-8') if body is not None else None
         req = urllib.request.Request(
-            QL_LOOPBACK + path, data=data, method=method,
+            QL_LOOPBACK + req_path, data=data, method=method,
             headers={'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json'},
         )
         try:
@@ -197,6 +248,11 @@ def ql_api(path, method='GET', body=None):
     return {}
 
 
+def ql_auth_mode():
+    cid, csec = get_ql_openapi_creds()
+    return 'openapi' if (cid and csec) else 'admin_login'
+
+
 def parse_ck_pins(value):
     pins = []
     for line in str(value or '').splitlines():
@@ -208,6 +264,8 @@ def parse_ck_pins(value):
 
 def get_jd_cookie_envs():
     res = ql_api('/api/envs?searchValue=JD_COOKIE', 'GET')
+    if isinstance(res, dict) and res.get('code') not in (None, 200):
+        raise RuntimeError('读取青龙环境变量失败(code=%s): %s' % (res.get('code'), res.get('message') or ''))
     data = res.get('data') or []
     if isinstance(data, dict):
         data = data.get('data') or data.get('list') or []
@@ -225,7 +283,7 @@ def ql_cookie_overview():
         for ln in lines:
             masked_lines.append(re.sub(r'(pt_key=)([A-Za-z0-9_\-]{6})[A-Za-z0-9_\-]*', r'\1\2****', ln))
         items.append({'id': e.get('id'), 'pins': pins, 'accounts': masked_lines, 'count': len(lines)})
-    return {'ok': True, 'envs': items}
+    return {'ok': True, 'envs': items, 'ql_auth': ql_auth_mode()}
 
 
 def apply_ql_env(ck, new_pin, mode, confirm_overwrite=False):

@@ -77,7 +77,9 @@ pm2 restart qinglong
   - `<dir>/latest_cookie.json`（0600，含 `ck`/`pt_key`/`pt_pin`/`ts` 等）
 - **若存在 islogin 定时检查目录** `/ql/data/jd_islogin`（可用 `config.json` 的 `islogin_dir` 或环境变量 `JDLOGIN_ISLOGIN_DIR` 改）：会自动备份旧的 `cookie.json` 到 `backups/`，原子写入新 `cookie.json`，并把 `state.json` 的 `last_check_ts` 置 0，让既有 islogin 检查脚本下一轮立即检查新 Cookie。若该目录不存在则自动跳过，不影响登录本身。
 - **同步到青龙 `JD_COOKIE`**（仅用户网页点击触发）：
-  - 青龙 API 鉴权：优先用环境变量 `QL_ADMIN_PASS` 或 `config.json` 的 `ql_admin_pass`；未配置时尝试从 `config.json` `ql_pass_source_file`（默认 `/ql/data/pw_node/watchdog.sh`）提取 `QL_ADMIN_PASS=`。向 `http://127.0.0.1:5700/api/user/login`（loopback，禁代理）请求 JWT 并缓存于 `<dir>/.ql_jwt_cache.json`（0600），401 时自动重登重试一次。
+  - 青龙 API 鉴权（两种方式，OpenAPI 优先）：
+    - **OpenAPI 应用凭据（推荐）**：配置环境变量 `QL_CLIENT_ID` / `QL_CLIENT_SECRET` 或 `config.json` 的 `ql_client_id` / `ql_client_secret`（青龙面板「系统设置 → 应用设置」创建，需勾选「环境变量」权限）。服务向 `<QL_LOOPBACK>/open/auth/token` 获取令牌并缓存于 `<dir>/.ql_openapi_cache.json`（0600，按返回 `expiration` 提前 5 分钟过期），接口自动映射到 `/open/envs`。令牌有效期约 30 天，且不会触发管理员单点登录互踢。若配置了 OpenAPI 但凭据失效，会直接报错提示，不会静默回退到密码登录。
+    - **管理员密码登录（兜底）**：未配置 OpenAPI 时，优先用环境变量 `QL_ADMIN_PASS` 或 `config.json` 的 `ql_admin_pass`；未配置时尝试从 `config.json` `ql_pass_source_file`（默认 `/ql/data/pw_node/watchdog.sh`）提取 `QL_ADMIN_PASS=`。向 `http://127.0.0.1:5700/api/user/login`（loopback，禁代理）请求 JWT 并缓存于 `<dir>/.ql_jwt_cache.json`（0600），401 时自动重登重试一次。
   - 注意青龙单管理员 JWT 特性：新的登录可能使旧 JWT 失效，服务已做 401 自动重登，不会因此中断；外部自建工具调青龙 API 遇到 401 也应自行刷新 JWT，别高频猛刷登录接口。
   - 多行合并：青龙允许一条 `JD_COOKIE` 里存多行 `pt_key=...;pt_pin=...;`（或用 `&` 分隔的农场格式按原行保留）。合并逻辑按行解析 `pt_pin`，同 pin 行替换、新 pin 追加，其他账号原样保留。`mode='replace'` 若检测到已有其他 `pt_pin` 且 `confirm_overwrite != True`，服务端直接返回 `need_confirm` 拒绝执行。
 - **MOCK 模式零副作用**：`JDLOGIN_MOCK=1` 仅用于本地网页/接口联调，登录成功不会写 `accounts/`、`latest_cookie.json` 或 `islogin` 目录，也不会发 `islogin` 请求，`/api/apply_ql_env` 会被服务端直接拒绝。
@@ -92,7 +94,8 @@ pm2 restart qinglong
   - `disable_password`：设为 `true` 开启免密公开模式（默认 `false`）；等价环境变量 `JDLOGIN_DISABLE_PASSWORD=1`。
   - `global_send_per_hour`：免密模式下可选的全站短信小时总上限，`0` 表示不按全站总量限制（仍受单号与单 IP 限制）。
   - `secret`：HMAC 签名密钥（自动生成 64 位 hex）。
-  - `ql_admin_pass`：可选，用于同步 `JD_COOKIE`。
+  - `ql_client_id` / `ql_client_secret`：可选，青龙 OpenAPI 应用凭据（推荐，用于同步 `JD_COOKIE`）。
+  - `ql_admin_pass`：可选，青龙管理员密码，用于同步 `JD_COOKIE`（未配置 OpenAPI 时使用）。
   - `ql_pass_source_file`：可选，从指定脚本提取 `QL_ADMIN_PASS` 的路径。
   - `islogin_dir`：可选，islogin 检查脚本目录。
   - `jdcrypto_js`：可选，`jdCrypto.js` 的绝对路径（找不到时 `h5st_node.js` 自动搜索常见青龙脚本目录）。
@@ -126,7 +129,7 @@ pm2 restart qinglong
   - `JDLOGIN_DISABLE_PASSWORD=1`：开启免密公开模式（等同于 `config.json` 的 `disable_password: true`）。
   - `JDLOGIN_GLOBAL_SEND_PER_HOUR`：覆盖 `config.json` 的 `global_send_per_hour`。
   - `JDLOGIN_HOST` / `JDLOGIN_PORT`：监听地址与端口（镜像内默认 `0.0.0.0:18992`）。
-  - `QL_LOOPBACK`：青龙 API 基地址。独立容器默认 `http://127.0.0.1:5700` 指向容器自身（即不连外部青龙）；如需同步到外部青龙，改为 `http://<青龙IP>:5700` 并配置 `QL_ADMIN_PASS`。
+  - `QL_LOOPBACK`：青龙 API 基地址。独立容器默认 `http://127.0.0.1:5700` 指向容器自身（即不连外部青龙）；如需同步到外部青龙，改为 `http://<青龙IP>:5700` 并配置 `QL_CLIENT_ID`/`QL_CLIENT_SECRET`（推荐）或 `QL_ADMIN_PASS`。
 - 运行示例：
   ```bash
   docker run -d --name jd-sms-login --restart unless-stopped \

@@ -2,6 +2,8 @@
   "password": "change-me-or-leave-empty-for-auto-generated",
   "disable_password": false,
   "global_send_per_hour": 0,
+  "ql_client_id": "",
+  "ql_client_secret": "",
   "ql_admin_pass": "",
   "ql_pass_source_file": "/ql/data/pw_node/watchdog.sh",
   "islogin_dir": "/ql/data/jd_islogin",

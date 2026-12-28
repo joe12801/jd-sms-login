@@ -5,6 +5,7 @@ data/
 latest_cookie.json
 backups/
 .ql_jwt_cache.json
+.ql_openapi_cache.json
 *.cookie
 *cookie*.json
 !config.example.json

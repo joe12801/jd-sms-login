@@ -17,6 +17,10 @@ services:
       JDLOGIN_GLOBAL_SEND_PER_HOUR: ${JDLOGIN_GLOBAL_SEND_PER_HOUR:-0}
       # 如需在独立容器中把 Cookie 合并同步到外部青龙（可选，默认不同步）：
       # QL_LOOPBACK: http://192.168.1.10:5700
+      # 推荐用青龙「系统设置 -> 应用设置」的 OpenAPI 凭据（需勾选「环境变量」权限，不会顶掉网页登录态）：
+      # QL_CLIENT_ID: 你的ClientID
+      # QL_CLIENT_SECRET: 你的ClientSecret
+      # 或者使用青龙管理员密码：
       # QL_ADMIN_PASS: 你的青龙管理员密码
     volumes:
       - ./data:/data
