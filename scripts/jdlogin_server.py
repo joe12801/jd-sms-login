@@ -93,6 +93,9 @@ if os.environ.get('JDLOGIN_GLOBAL_SEND_PER_HOUR') is not None and os.environ.get
 ISLOGIN_DIR = os.environ.get('JDLOGIN_ISLOGIN_DIR') or CFG.get('islogin_dir') or DEFAULT_ISLOGIN_DIR
 AUTH_TOKEN = hmac.new(CFG['secret'].encode(), ('jdlogin-web-v1:' + CFG['password']).encode(), hashlib.sha256).hexdigest()
 AUTH_DISABLED = bool(CFG.get('disable_password')) or os.environ.get('JDLOGIN_DISABLE_PASSWORD') == '1'
+# Optional split mode: public reverse proxy injects 'X-Jdsms-Public: 1' (trusted only when public_via_header is on).
+# Requests without that header require the normal password and can sync to Qinglong.
+PUBLIC_VIA_HEADER = bool(CFG.get('public_via_header')) or os.environ.get('JDLOGIN_PUBLIC_VIA_HEADER') == '1'
 
 # ---------------------------------------------------------------- rate limits
 RATE_LOCK = threading.Lock()
@@ -376,12 +379,13 @@ def save_success(t, res):
     tp = os.path.join(ACCOUNTS_DIR, safe_pin + '.txt')
     atomic_write_text(tp, ck, 0o600)
     saved.append(tp)
-    if not AUTH_DISABLED:
+    pub_mode = bool(t.get('public_mode', AUTH_DISABLED))
+    if not pub_mode:
         lp = os.path.join(DATA_DIR, 'latest_cookie.json')
         atomic_write_json(lp, meta, 0o600)
 
     # Link to existing islogin checker cookie.json (never touches Qinglong JD_COOKIE; skipped in public no-auth mode)
-    if (not AUTH_DISABLED) and os.path.isdir(ISLOGIN_DIR):
+    if (not pub_mode) and os.path.isdir(ISLOGIN_DIR):
         try:
             cf = os.path.join(ISLOGIN_DIR, 'cookie.json')
             if os.path.exists(cf):
@@ -1015,8 +1019,13 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(ln) if ln > 0 else b'{}'
         return json.loads(raw.decode('utf-8') or '{}')
 
+    def _public_mode(self):
+        if PUBLIC_VIA_HEADER:
+            return (self.headers.get('X-Jdsms-Public') or '').strip() == '1'
+        return AUTH_DISABLED
+
     def _authed(self, body=None):
-        if AUTH_DISABLED:
+        if self._public_mode():
             return True
         tok = self.headers.get('X-Auth-Token') or ((body or {}).get('token') if isinstance(body, dict) else '') or ''
         return hmac.compare_digest(str(tok), AUTH_TOKEN)
@@ -1037,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
             path = path.rstrip('/')
 
         if self.command == 'GET' and path in ('/', '/index.html'):
-            html = INDEX_HTML.replace('__AUTH_DISABLED__', 'true' if AUTH_DISABLED else 'false')
+            html = INDEX_HTML.replace('__AUTH_DISABLED__', 'true' if self._public_mode() else 'false')
             self._send(200, html.encode('utf-8'), 'text/html; charset=utf-8')
             return
         if path == '/api/ping':
@@ -1052,7 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
 
         ip = self._client_ip()
         if path == '/api/auth':
-            if AUTH_DISABLED:
+            if self._public_mode():
                 self._json({'ok': True, 'token': AUTH_TOKEN, 'auth_disabled': True})
                 return
             if not hit_rate(('auth', ip), 15, 300):
@@ -1082,12 +1091,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'ok': True})
             return
 
-        if AUTH_DISABLED and path in ('/api/ql_env_info', '/api/apply_ql_env'):
+        pub = self._public_mode()
+        if pub and path in ('/api/ql_env_info', '/api/apply_ql_env'):
             self._json({'ok': False, 'msg': '免密公网模式已关闭青龙环境变量读写接口。请使用「复制完整 Cookie」手动添加到青龙环境变量（带密码模式仍可使用一键合并同步）。'}, 403)
             return
 
         if path == '/api/start':
-            s_limit = 30 if AUTH_DISABLED else 15
+            s_limit = 30 if pub else 15
             if not hit_rate(('start', ip), s_limit, 600):
                 self._json({'ok': False, 'msg': '操作过于频繁，请稍后再试'}, 429)
                 return
@@ -1110,7 +1120,7 @@ class Handler(BaseHTTPRequestHandler):
                 'client': client, 'is_mock': is_mock, 'state': 'solving', 'msg': '正在初始化…',
                 'logs': [], 'b1': '', 'b2': '', 'vt': '', 'vt_ts': 0, 'send_ts': 0,
                 'created_ts': time.time(), 'updated_ts': time.time(), 'lock': threading.RLock(),
-                'verify_count': 0,
+                'verify_count': 0, 'public_mode': pub,
             }
             with TASKS_LOCK:
                 TASKS[tid] = t
@@ -1122,7 +1132,7 @@ class Handler(BaseHTTPRequestHandler):
         tid = body.get('task_id') or ''
         t = get_task(tid)
         if path in ('/api/status', '/api/manual_verify', '/api/captcha_refresh', '/api/auto_captcha', '/api/send_code', '/api/do_login', '/api/apply_ql_env'):
-            if not t:
+            if not t or bool(t.get('public_mode', AUTH_DISABLED)) != pub:
                 self._json({'ok': False, 'msg': '登录会话不存在或已过期，请重新开始'})
                 return
 
@@ -1234,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/send_code':
-            sc_limit = 20 if AUTH_DISABLED else 10
+            sc_limit = 20 if pub else 10
             if not hit_rate(('sendcode', ip), sc_limit, 3600):
                 self._json({'ok': False, 'msg': '发送请求过于频繁，请 1 小时后再试'}, 429)
                 return
@@ -1250,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not ok_s:
                     self._json({'ok': False, 'msg': why, 'wait': wait_s, 'task': task_public(t)})
                     return
-                if AUTH_DISABLED:
+                if pub:
                     try:
                         g_limit = int(CFG.get('global_send_per_hour') or 0)
                     except Exception:
@@ -1378,7 +1388,9 @@ def main():
     srv = Server((args.host, args.port), Handler)
     print('JD login web service listening on http://%s:%d (root=%s, data=%s)' % (args.host, args.port, ROOT, DATA_DIR), flush=True)
     print('Config file: %s' % CONFIG_PATH, flush=True)
-    if AUTH_DISABLED:
+    if PUBLIC_VIA_HEADER:
+        print('Auth mode: split by X-Jdsms-Public header (public=1 passwordless no-QL, otherwise password protected)', flush=True)
+    elif AUTH_DISABLED:
         print('Auth mode: password-free public mode (Qinglong env APIs disabled)', flush=True)
     else:
         print('Access password: %s' % CFG.get('password'), flush=True)

@@ -27,7 +27,12 @@ SNIPPET = ANCHOR + '''
     try {
         const httpMod = require('http');
         app.use('/jdlogin', (req, res) => {
-            const headers = Object.assign({}, req.headers, { host: '127.0.0.1:18992' });
+            // Only preserve explicit '1' from an upstream reverse proxy; everything else is forced to '0'.
+            // Spoofing '1' only puts the caller into the MORE restricted public mode (no QL APIs, no QL file writes).
+            const headers = Object.assign({}, req.headers, {
+                host: '127.0.0.1:18992',
+                'x-jdsms-public': (req.headers['x-jdsms-public'] === '1' ? '1' : '0')
+            });
             const preq = httpMod.request({
                 hostname: '127.0.0.1',
                 port: 18992,
@@ -84,8 +89,9 @@ def main():
         text = f.read()
 
     if mode == '--check':
-        print('patched' if MARK_BEGIN in text else 'not_patched')
-        sys.exit(0 if MARK_BEGIN in text else 1)
+        ok = (SNIPPET in text)
+        print('patched' if ok else ('outdated_patch' if MARK_BEGIN in text else 'not_patched'))
+        sys.exit(0 if ok else 1)
 
     if mode == '--remove':
         new_text, changed = clean_remove(text)
@@ -96,10 +102,17 @@ def main():
         print('proxy mount not present, nothing to remove')
         sys.exit(0)
 
-    # install
-    if MARK_BEGIN in text:
+    # install / upgrade
+    if SNIPPET in text:
         print('already patched')
         sys.exit(0)
+    if MARK_BEGIN in text:
+        cleaned, ok_rm = clean_remove(text)
+        if not ok_rm or ANCHOR not in cleaned:
+            print('ERROR: existing patch markers found but could not cleanly upgrade; aborting')
+            sys.exit(2)
+        text = cleaned
+        print('upgrading existing proxy mount patch to latest snippet')
     if ANCHOR not in text:
         print('ERROR: anchor not found in express.js; aborting without changes')
         sys.exit(2)
